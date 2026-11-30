@@ -13,6 +13,9 @@ process DETECT_UMI_CONSENSUS_FASTQ {
 
     script:
     def write_report = params.write_reports ? "--tsv" : ""
+    // the context sequences are there in raw reads only: consensus reads are
+    // searched for the UMI pattern alone
+    def use_context = params.use_context && "${type}" == "raw" ? "--use_context --context_errors ${params.context_errors}" : ""
 
     """
         python ${umi_extract_python} \
@@ -24,6 +27,7 @@ process DETECT_UMI_CONSENSUS_FASTQ {
         --adapter_length ${params.adapter_length} \
         --output_format ${params.output_format} \
         --output_filename ${fastq.baseName}_umis \
+        ${use_context} \
         ${write_report} \
         -o ./ ${fastq}
     """
