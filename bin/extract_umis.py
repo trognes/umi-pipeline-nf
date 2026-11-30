@@ -266,8 +266,8 @@ def extract_adapters(entry, adapter_length, format):
     read_3p_qual = None
 
     if len(entry.sequence) > adapter_length:
-        read_5p_seq = entry.sequence[:adapter_length]
-        read_3p_seq = entry.sequence[-adapter_length:]
+        read_5p_seq = entry.sequence[:adapter_length].upper()
+        read_3p_seq = entry.sequence[-adapter_length:].upper()
 
         if format == "fastq":
             read_5p_qual = entry.quality[:adapter_length]
@@ -420,10 +420,12 @@ def extract_umis(
     output_folder = args.OUT
     tsv = args.TSV
     input_file = args.INPUT_FA
-    umi_fwd = args.FWD_UMI
-    umi_rev = args.REV_UMI
-    fwd_primer = args.FWD_PRIMER
-    rev_primer = args.REV_PRIMER
+    # Upper case throughout: the equalities below do not join an upper-case
+    # code to a lower-case base, and rev_comp complements upper case only.
+    umi_fwd = args.FWD_UMI.upper()
+    umi_rev = args.REV_UMI.upper()
+    fwd_primer = args.FWD_PRIMER.upper()
+    rev_primer = args.REV_PRIMER.upper()
     use_context = args.USE_CONTEXT
     max_context_dist = args.CONTEXT_ERRORS
     output_file_name = args.OUT_FILENAME
