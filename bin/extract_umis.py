@@ -127,6 +127,13 @@ def parse_args(argv):
         help="Reverse primer sequence"
     )
     parser.add_argument(
+        "--umi_ends",
+        dest="UMI_ENDS",
+        choices=["both", "forward", "reverse"],
+        default="both",
+        help="Which UMIs make the tag: both, or only the forward or the reverse one",
+    )
+    parser.add_argument(
         "--context_errors",
         dest="CONTEXT_ERRORS",
         type=int,
@@ -307,18 +314,32 @@ def strand_from_contexts(read_5p_seq, read_3p_seq, fwd_context, rev_context):
     return "+" if plus <= minus else "-"
 
 
-def combine_umis_fasta(seq_5p, seq_3p, strand):
-    if strand == "+":
-        return seq_5p + seq_3p
-    else:
-        return rev_comp(seq_3p) + rev_comp(seq_5p)
+def select_umis(first, second, umi_ends):
+    """
+    The tag from its two parts, in the molecule's orientation: the forward
+    UMI, then the reverse one as it reads at the end of a plus-strand read.
+    With umi_ends "forward" or "reverse" the tag is that part alone.
+    """
+    if umi_ends == "forward":
+        return first
+    if umi_ends == "reverse":
+        return second
+    return first + second
 
 
-def combine_umis_fastq(seq_5p, seq_3p, qual_5p, qual_3p, strand):
+def combine_umis_fasta(seq_5p, seq_3p, strand, umi_ends="both"):
     if strand == "+":
-        return (seq_5p + seq_3p), (qual_5p + qual_3p)
+        return select_umis(seq_5p, seq_3p, umi_ends)
     else:
-        return (rev_comp(seq_3p) + rev_comp(seq_5p)), (rev_comp_qual(qual_3p) + rev_comp_qual(qual_5p))
+        return select_umis(rev_comp(seq_3p), rev_comp(seq_5p), umi_ends)
+
+
+def combine_umis_fastq(seq_5p, seq_3p, qual_5p, qual_3p, strand, umi_ends="both"):
+    if strand == "+":
+        return select_umis(seq_5p, seq_3p, umi_ends), select_umis(qual_5p, qual_3p, umi_ends)
+    else:
+        return (select_umis(rev_comp(seq_3p), rev_comp(seq_5p), umi_ends),
+                select_umis(rev_comp_qual(qual_3p), rev_comp_qual(qual_5p), umi_ends))
 
 
 def write_fasta(
@@ -329,9 +350,10 @@ def write_fasta(
     result_5p_fwd_umi_seq,
     result_3p_rev_umi_seq,
     out,
+    umi_ends="both",
 ):
     seq = combine_umis_fasta(result_5p_fwd_umi_seq,
-                             result_3p_rev_umi_seq, strand)
+                             result_3p_rev_umi_seq, strand, umi_ends)
     print(
         ">{};strand={};umi_fwd_dist={};umi_rev_dist={};umi_fwd_seq={};umi_rev_seq={};seq={}".format(
             entry.name,
@@ -357,9 +379,10 @@ def write_fastq(
     result_5p_fwd_umi_qual,
     result_3p_rev_umi_qual,
     out_f,
+    umi_ends="both",
 ):
     seq, qual = combine_umis_fastq(result_5p_fwd_umi_seq, result_3p_rev_umi_seq,
-                                   result_5p_fwd_umi_qual, result_3p_rev_umi_qual, strand)
+                                   result_5p_fwd_umi_qual, result_3p_rev_umi_qual, strand, umi_ends)
     print(
         "@{};strand={};umi_fwd_dist={};umi_rev_dist={};umi_fwd_seq={};umi_rev_seq={};seq={};qual={}".format(
             entry.name,
@@ -445,6 +468,7 @@ def extract_umis(
     fwd_primer = args.FWD_PRIMER.upper()
     rev_primer = args.REV_PRIMER.upper()
     use_context = args.USE_CONTEXT
+    umi_ends = args.UMI_ENDS
     max_context_dist = args.CONTEXT_ERRORS
     output_file_name = args.OUT_FILENAME
     format = args.OUT_FORMAT
@@ -532,7 +556,8 @@ def extract_umis(
                     result_3p_rev_umi_dist,
                     result_5p_fwd_umi_seq,
                     result_3p_rev_umi_seq,
-                    out
+                    out,
+                    umi_ends
                 )
 
             if format == "fastq":
@@ -545,7 +570,8 @@ def extract_umis(
                     result_3p_rev_umi_seq,
                     result_5p_fwd_umi_qual,
                     result_3p_rev_umi_qual,
-                    out
+                    out,
+                    umi_ends
                 )
 
         if tsv:

@@ -25,6 +25,7 @@ process DETECT_UMI_CONSENSUS_FASTQ {
         --fwd_primer ${params.fwd_context} \
         --rev_primer ${params.rev_context} \
         --max_error ${params.umi_errors} \
+        --umi_ends ${params.umi_ends} \
         --adapter_length ${params.adapter_length} \
         --output_format ${params.output_format} \
         --output_filename ${fastq.baseName}_umis \
