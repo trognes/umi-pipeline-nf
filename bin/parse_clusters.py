@@ -7,6 +7,7 @@ In this version, we check that reads within each input cluster are “similar”
 clustering them based on their pairwise edit distances. Two reads are connected
 if their edit distance is <= max_edit_dist. Connected components (using networkx)
 are then used as subclusters.
+
 """
 
 import argparse
@@ -15,6 +16,7 @@ import os
 import sys
 import time
 
+import multiprocessing
 import threading as t
 
 import pysam
@@ -164,23 +166,48 @@ def get_reads(cluster):
 def cluster_reads(reads, max_edit_dist):
     """
     Groups reads into subclusters using a graph approach.
-    Each read is a node and an edge is added if the edit distance between two reads
-    is <= max_edit_dist. Returns a list of subclusters (each subcluster is a list of reads).
+    Two reads are connected if the edit distance between them is
+    <= max_edit_dist, and each connected component is a subcluster.
+    Returns a list of subclusters (each subcluster is a list of reads).
+
+    The graph is built over the distinct sequences, not over the reads. The
+    read-by-read version aligned reads[i] against reads[j] for every i < j,
+    "HW" mode, which is not symmetric: the earlier read is the query and may
+    sit anywhere inside the later one. Reads with the same sequence are at
+    distance 0, so they are always one component, and two sequences a and b
+    are joined exactly when some read of a precedes some read of b and a
+    aligns into b, or the other way round. "Some read of a precedes some
+    read of b" is first(a) < last(b), so first and last positions are all
+    that is needed to give the same components.
+
+    Subclusters come in the order of their first read, and the reads of a
+    subcluster in the order they have in the input.
     """
-    G = nx.Graph()
-    # add all reads as nodes
+    positions = {}
     for i, read in enumerate(reads):
-        G.add_node(i)
-    # add an edge for every pair that is within the edit distance threshold
-    for i, j in combinations(range(len(reads)), 2):
-        result = edlib.align(reads[i].sequence, reads[j].sequence, mode="HW", k=max_edit_dist)
-        if result["editDistance"] != -1:
-            G.add_edge(i, j)
+        positions.setdefault(read.sequence, []).append(i)
+    # in order of first appearance, so first[a] < first[b] whenever a < b
+    sequences = list(positions)
+    first = [positions[sequence][0] for sequence in sequences]
+    last = [positions[sequence][-1] for sequence in sequences]
+
+    def aligns_into(query, target):
+        result = edlib.align(query, target, mode="HW", k=max_edit_dist)
+        return result["editDistance"] != -1
+
+    G = nx.Graph()
+    G.add_nodes_from(range(len(sequences)))
+    for a, b in combinations(range(len(sequences)), 2):
+        # a appears first, so a read of a always precedes a read of b
+        if aligns_into(sequences[a], sequences[b]) or (
+            first[b] < last[a] and aligns_into(sequences[b], sequences[a])
+        ):
+            G.add_edge(a, b)
     # Each connected component represents a subcluster
     subclusters = []
     for component in nx.connected_components(G):
-        subcluster = [reads[i] for i in component]
-        subclusters.append(subcluster)
+        indices = sorted(i for node in component for i in positions[sequences[node]])
+        subclusters.append([reads[i] for i in indices])
     return subclusters
 
 
@@ -396,13 +423,12 @@ def parse_cluster_wrapper(args):
             "reads_skipped_rev",
         )
 
+    # Each cluster in its own process, one at a time, so that the memory a
+    # large cluster takes is returned when it is done. "fork" keeps the cost
+    # of a process small and needs nothing pickled.
+    context = multiprocessing.get_context("fork")
     for cluster in clusters:
-        # You can run each cluster in its own thread if desired:
-        # parse_cluster_thread = t.Thread(target=parse_cluster, args=(
-        #     min_reads, max_reads, filter, format, cluster, output_folder, balance_strands, tsv, max_edit_dist, stats_out_filename
-        # ))
-        # parse_cluster_thread.start()
-        parse_cluster(
+        process = context.Process(target=parse_cluster, args=(
             min_reads,
             max_reads,
             filter,
@@ -413,7 +439,19 @@ def parse_cluster_wrapper(args):
             tsv,
             max_edit_dist,
             stats_out_filename,
-        )
+        ))
+        process.start()
+        process.join()
+        # A child that was killed (a negative code is the signal, -9 for an
+        # out-of-memory kill) or raised has written none or only part of its
+        # cluster. Going on would drop that cluster silently.
+        if process.exitcode != 0:
+            sys.exit(
+                "parse_clusters: the process for cluster {} ended with exit "
+                "code {}; stopping, so that no cluster is lost silently".format(
+                    get_cluster_id(cluster), process.exitcode
+                )
+            )
 
 
 def main(argv=sys.argv[1:]):
