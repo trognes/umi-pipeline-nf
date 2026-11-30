@@ -2,7 +2,9 @@ process PARSE_BED {
     publishDir "${params.output}/bed", mode: 'copy', enabled: "${params.verbose}"
 
     input:
-    path bed
+    // staged in a subfolder: next to the per-target files written below, an
+    // input named <target>.bed would be appended to while it is being read
+    path bed, stageAs: 'input/*'
 
     output:
     path "*.bed", emit: bed_files
