@@ -97,7 +97,7 @@
         "rev_umi": { "type": "string", "default": "AAABBBBAABBBBAABBBBAABBBBAAA", "description": "Reverse UMI sequence pattern (Reverse complement)." },
         "fwd_context": { "type": "string", "default": "GTATCGTGTAGAGACTGCGTAGG", "description": "Forward UVP primer sequence." },
         "rev_context": { "type": "string", "default": "AGTGATCGAGTCAGTGCGAGTG", "description": "Reverse UVP primer sequence, as synthesized." },
-        "use_context": { "type": "boolean", "default": false, "description": "Use primer context sequences for UMI detection in raw reads." },
+        "use_context": { "type": "boolean", "default": false, "description": "Use primer context sequences for UMI detection." },
         "context_errors": { "type": "integer", "default": 6, "description": "Maximum allowed differences in a context sequence; reads without a context at both ends are skipped." },
         "adapter_length": { "type": "integer", "default": 100, "description": "Length of adapter trimming." },
         "min_length": { "type": "integer", "default": 40, "description": "Minimum combined UMI length." },

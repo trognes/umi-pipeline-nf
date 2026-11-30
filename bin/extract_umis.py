@@ -281,12 +281,30 @@ def get_read_name(entry):
 
 
 def get_read_strand(entry):
+    """The strand the mapping recorded in the read's name, or None."""
     strand = entry.name.split("strand=")
     if len(strand) > 1:
-        return strand[1]
-    # second extraction only includes positive strand!
-    else:
-        return "+"
+        return strand[1].split(";")[0]
+    return None
+
+
+def context_distance(window_seq, context):
+    result = edlib.align(context, window_seq, task="distance", mode="HW",
+                         additionalEqualities=EQUALITIES)
+    return result["editDistance"]
+
+
+def strand_from_contexts(read_5p_seq, read_3p_seq, fwd_context, rev_context):
+    """
+    The strand of a read without a recorded one, such as a consensus read:
+    the orientation in which the two contexts fit its two ends best. A plus
+    strand read starts with the forward context and ends with the reverse
+    one reverse-complemented; a minus strand read the other way round.
+    """
+    end = rev_comp(read_3p_seq)
+    plus = context_distance(read_5p_seq, fwd_context) + context_distance(end, rev_context)
+    minus = context_distance(read_5p_seq, rev_context) + context_distance(end, fwd_context)
+    return "+" if plus <= minus else "-"
 
 
 def combine_umis_fasta(seq_5p, seq_3p, strand):
@@ -449,6 +467,15 @@ def extract_umis(
 
             if read_5p_seq is None or read_3p_seq is None:
                 continue
+
+            if strand is None:
+                # Without a recorded strand -- consensus reads -- the strand
+                # follows from the contexts when they are used. Otherwise the
+                # read is taken as it comes, as before.
+                if use_context:
+                    strand = strand_from_contexts(read_5p_seq, read_3p_seq, fwd_primer, rev_primer)
+                else:
+                    strand = "+"
 
             strand_stats[strand] += 1
 
