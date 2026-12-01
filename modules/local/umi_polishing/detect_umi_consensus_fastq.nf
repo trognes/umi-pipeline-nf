@@ -13,6 +13,10 @@ process DETECT_UMI_CONSENSUS_FASTQ {
 
     script:
     def write_report = params.write_reports ? "--tsv" : ""
+    // Consensus reads keep the constructs of the reads they were built from,
+    // so they are searched the same way; their strand is taken from the
+    // contexts, as the mapping's is not recorded for them.
+    def use_context = params.use_context ? "--use_context --context_errors ${params.context_errors}" : ""
 
     """
         python ${umi_extract_python} \
@@ -21,9 +25,11 @@ process DETECT_UMI_CONSENSUS_FASTQ {
         --fwd_primer ${params.fwd_context} \
         --rev_primer ${params.rev_context} \
         --max_error ${params.umi_errors} \
+        --umi_ends ${params.umi_ends} \
         --adapter_length ${params.adapter_length} \
         --output_format ${params.output_format} \
         --output_filename ${fastq.baseName}_umis \
+        ${use_context} \
         ${write_report} \
         -o ./ ${fastq}
     """

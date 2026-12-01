@@ -127,6 +127,20 @@ def parse_args(argv):
         help="Reverse primer sequence"
     )
     parser.add_argument(
+        "--umi_ends",
+        dest="UMI_ENDS",
+        choices=["both", "forward", "reverse"],
+        default="both",
+        help="Which UMIs make the tag: both, or only the forward or the reverse one",
+    )
+    parser.add_argument(
+        "--context_errors",
+        dest="CONTEXT_ERRORS",
+        type=int,
+        default=6,
+        help="Max edit distance for a context sequence; a read without a context at both ends is skipped",
+    )
+    parser.add_argument(
         "--use_context",
         dest="USE_CONTEXT",
         action="store_true",
@@ -150,61 +164,72 @@ def clip_entry(entry, umi_start_fwd, umi_start_rev, adapter_length, format):
 
     return entry
 
-def extract_umi_context(query_seq, query_qual, primer, pattern, max_edit_dist, format, direction):
-    umi_qual = None
-    equalities = [
-        ("M", "A"), ("M", "C"), ("R", "A"), ("R", "G"), ("W", "A"), ("W", "T"), ("S", "C"), ("S", "G"),
-        ("Y", "C"), ("Y", "T"), ("K", "G"), ("K", "T"), ("V", "A"), ("V", "C"), ("V", "G"), ("H", "A"),
-        ("H", "C"), ("H", "T"), ("D", "A"), ("D", "G"), ("D", "T"), ("B", "C"), ("B", "G"), ("B", "T"),
-        ("N", "A"), ("N", "C"), ("N", "G"), ("N", "T"), ("m", "a"), ("m", "c"), ("r", "a"), ("r", "g"),
-        ("w", "a"), ("w", "t"), ("s", "c"), ("s", "g"), ("y", "c"), ("y", "t"), ("k", "g"), ("k", "t"),
-        ("v", "a"), ("v", "c"), ("v", "g"), ("h", "a"), ("h", "c"), ("h", "t"), ("d", "a"), ("d", "g"),
-        ("d", "t"), ("b", "c"), ("b", "g"), ("b", "t"), ("n", "a"), ("n", "c"), ("n", "g"), ("n", "t"),
-        ("a", "A"), ("c", "C"), ("t", "T"), ("g", "G")
-    ]
+EQUALITIES = [
+    ("M", "A"), ("M", "C"), ("R", "A"), ("R", "G"), ("W", "A"), ("W", "T"), ("S", "C"), ("S", "G"),
+    ("Y", "C"), ("Y", "T"), ("K", "G"), ("K", "T"), ("V", "A"), ("V", "C"), ("V", "G"), ("H", "A"),
+    ("H", "C"), ("H", "T"), ("D", "A"), ("D", "G"), ("D", "T"), ("B", "C"), ("B", "G"), ("B", "T"),
+    ("N", "A"), ("N", "C"), ("N", "G"), ("N", "T"), ("m", "a"), ("m", "c"), ("r", "a"), ("r", "g"),
+    ("w", "a"), ("w", "t"), ("s", "c"), ("s", "g"), ("y", "c"), ("y", "t"), ("k", "g"), ("k", "t"),
+    ("v", "a"), ("v", "c"), ("v", "g"), ("h", "a"), ("h", "c"), ("h", "t"), ("d", "a"), ("d", "g"),
+    ("d", "t"), ("b", "c"), ("b", "g"), ("b", "t"), ("n", "a"), ("n", "c"), ("n", "g"), ("n", "t"),
+    ("a", "A"), ("c", "C"), ("t", "T"), ("g", "G")
+]
 
-    # Step 1: extract primer
-    search_pattern = primer + pattern
 
-    primer_result = edlib.align(
-        search_pattern,
-        query_seq,
-        task="path",
+def extract_umi_context(window_seq, window_qual, context, pattern, max_edit_dist, max_context_dist, format):
+    """
+    The UMI next to a context sequence.
+
+    ``window_seq`` is one end of a read, oriented so that a construct reads
+    context, then UMI, from the read's end inwards: the start of the read as
+    it is, the end of the read reverse-complemented. ``context`` and
+    ``pattern`` are given as synthesized.
+
+    The context must be found within ``max_context_dist`` edits, or the read
+    has no construct at this end and nothing is returned. The UMI is then the
+    bases directly after the context, as many as fit the pattern best, and
+    must fit it within ``max_edit_dist`` edits. It is taken by its place and
+    not searched for: a pattern of mostly N fits almost anywhere.
+    """
+    # Step 1: the context
+    context_result = edlib.align(
+        context,
+        window_seq,
+        task="locations",
         mode="HW",
-        k=-1,
-        additionalEqualities=equalities
+        k=max_context_dist,
+        additionalEqualities=EQUALITIES
     )
-
-    if primer_result["editDistance"] == -1:
+    if context_result["editDistance"] == -1:
         return None, None, None, None
 
-    primer_start, primer_end = primer_result["locations"][0]
-    primer_seq = query_seq[ primer_start : primer_end + 1]
-    primer_qual = query_qual[ primer_start : primer_end + 1] if format == "fastq" else None
+    umi_start = context_result["locations"][0][1] + 1
 
-    # Step 2: extract UMI
+    # Step 2: the UMI, from the base after the context
+    following = window_seq[umi_start : umi_start + len(pattern) + max_edit_dist]
+    if not following:
+        return None, None, None, None
+
     umi_result = edlib.align(
         pattern,
-        primer_seq,
-        task="path",
-        mode="HW",
+        following,
+        task="locations",
+        mode="SHW",
         k=max_edit_dist,
-        additionalEqualities=equalities
+        additionalEqualities=EQUALITIES
     )
-
     if umi_result["editDistance"] == -1:
         return None, None, None, None
 
-    umi_start, umi_end = umi_result["locations"][0]
-    umi_seq = primer_seq[umi_start : umi_end + 1]
-    umi_qual = primer_qual[umi_start : umi_end + 1] if format == "fastq" else None
+    # of several equally good ends, the one nearest the pattern's length
+    umi_length = min(
+        (end + 1 for _, end in umi_result["locations"]),
+        key=lambda length: abs(length - len(pattern))
+    )
+    umi_seq = following[:umi_length]
+    umi_qual = window_qual[umi_start : umi_start + umi_length] if format == "fastq" else None
 
-    if direction == "fwd":
-        clip_position = primer_start
-    else:
-        clip_position = primer_end
-
-    return umi_result["editDistance"], umi_seq, umi_qual, clip_position
+    return umi_result["editDistance"], umi_seq, umi_qual, umi_start
 
 def extract_umi(query_seq, query_qual, pattern, max_edit_dist, format, direction):
     umi_qual = None
@@ -248,8 +273,8 @@ def extract_adapters(entry, adapter_length, format):
     read_3p_qual = None
 
     if len(entry.sequence) > adapter_length:
-        read_5p_seq = entry.sequence[:adapter_length]
-        read_3p_seq = entry.sequence[-adapter_length:]
+        read_5p_seq = entry.sequence[:adapter_length].upper()
+        read_3p_seq = entry.sequence[-adapter_length:].upper()
 
         if format == "fastq":
             read_5p_qual = entry.quality[:adapter_length]
@@ -263,26 +288,58 @@ def get_read_name(entry):
 
 
 def get_read_strand(entry):
+    """The strand the mapping recorded in the read's name, or None."""
     strand = entry.name.split("strand=")
     if len(strand) > 1:
-        return strand[1]
-    # second extraction only includes positive strand!
-    else:
-        return "+"
+        return strand[1].split(";")[0]
+    return None
 
 
-def combine_umis_fasta(seq_5p, seq_3p, strand):
+def context_distance(window_seq, context):
+    result = edlib.align(context, window_seq, task="distance", mode="HW",
+                         additionalEqualities=EQUALITIES)
+    return result["editDistance"]
+
+
+def strand_from_contexts(read_5p_seq, read_3p_seq, fwd_context, rev_context):
+    """
+    The strand of a read without a recorded one, such as a consensus read:
+    the orientation in which the two contexts fit its two ends best. A plus
+    strand read starts with the forward context and ends with the reverse
+    one reverse-complemented; a minus strand read the other way round.
+    """
+    end = rev_comp(read_3p_seq)
+    plus = context_distance(read_5p_seq, fwd_context) + context_distance(end, rev_context)
+    minus = context_distance(read_5p_seq, rev_context) + context_distance(end, fwd_context)
+    return "+" if plus <= minus else "-"
+
+
+def select_umis(first, second, umi_ends):
+    """
+    The tag from its two parts, in the molecule's orientation: the forward
+    UMI, then the reverse one as it reads at the end of a plus-strand read.
+    With umi_ends "forward" or "reverse" the tag is that part alone.
+    """
+    if umi_ends == "forward":
+        return first
+    if umi_ends == "reverse":
+        return second
+    return first + second
+
+
+def combine_umis_fasta(seq_5p, seq_3p, strand, umi_ends="both"):
     if strand == "+":
-        return seq_5p + seq_3p
+        return select_umis(seq_5p, seq_3p, umi_ends)
     else:
-        return rev_comp(seq_3p) + rev_comp(seq_5p)
+        return select_umis(rev_comp(seq_3p), rev_comp(seq_5p), umi_ends)
 
 
-def combine_umis_fastq(seq_5p, seq_3p, qual_5p, qual_3p, strand):
+def combine_umis_fastq(seq_5p, seq_3p, qual_5p, qual_3p, strand, umi_ends="both"):
     if strand == "+":
-        return (seq_5p + seq_3p), (qual_5p + qual_3p)
+        return select_umis(seq_5p, seq_3p, umi_ends), select_umis(qual_5p, qual_3p, umi_ends)
     else:
-        return (rev_comp(seq_3p) + rev_comp(seq_5p)), (rev_comp_qual(qual_3p) + rev_comp_qual(qual_5p))
+        return (select_umis(rev_comp(seq_3p), rev_comp(seq_5p), umi_ends),
+                select_umis(rev_comp_qual(qual_3p), rev_comp_qual(qual_5p), umi_ends))
 
 
 def write_fasta(
@@ -293,9 +350,10 @@ def write_fasta(
     result_5p_fwd_umi_seq,
     result_3p_rev_umi_seq,
     out,
+    umi_ends="both",
 ):
     seq = combine_umis_fasta(result_5p_fwd_umi_seq,
-                             result_3p_rev_umi_seq, strand)
+                             result_3p_rev_umi_seq, strand, umi_ends)
     print(
         ">{};strand={};umi_fwd_dist={};umi_rev_dist={};umi_fwd_seq={};umi_rev_seq={};seq={}".format(
             entry.name,
@@ -321,9 +379,10 @@ def write_fastq(
     result_5p_fwd_umi_qual,
     result_3p_rev_umi_qual,
     out_f,
+    umi_ends="both",
 ):
     seq, qual = combine_umis_fastq(result_5p_fwd_umi_seq, result_3p_rev_umi_seq,
-                                   result_5p_fwd_umi_qual, result_3p_rev_umi_qual, strand)
+                                   result_5p_fwd_umi_qual, result_3p_rev_umi_qual, strand, umi_ends)
     print(
         "@{};strand={};umi_fwd_dist={};umi_rev_dist={};umi_fwd_seq={};umi_rev_seq={};seq={};qual={}".format(
             entry.name,
@@ -402,11 +461,15 @@ def extract_umis(
     output_folder = args.OUT
     tsv = args.TSV
     input_file = args.INPUT_FA
-    umi_fwd = args.FWD_UMI
-    umi_rev = args.REV_UMI
-    fwd_primer = args.FWD_PRIMER
-    rev_primer = args.REV_PRIMER
+    # Upper case throughout: the equalities below do not join an upper-case
+    # code to a lower-case base, and rev_comp complements upper case only.
+    umi_fwd = args.FWD_UMI.upper()
+    umi_rev = args.REV_UMI.upper()
+    fwd_primer = args.FWD_PRIMER.upper()
+    rev_primer = args.REV_PRIMER.upper()
     use_context = args.USE_CONTEXT
+    umi_ends = args.UMI_ENDS
+    max_context_dist = args.CONTEXT_ERRORS
     output_file_name = args.OUT_FILENAME
     format = args.OUT_FORMAT
 
@@ -429,17 +492,42 @@ def extract_umis(
             if read_5p_seq is None or read_3p_seq is None:
                 continue
 
+            if strand is None:
+                # Without a recorded strand -- consensus reads -- the strand
+                # follows from the contexts when they are used. Otherwise the
+                # read is taken as it comes, as before.
+                if use_context:
+                    strand = strand_from_contexts(read_5p_seq, read_3p_seq, fwd_primer, rev_primer)
+                else:
+                    strand = "+"
+
             strand_stats[strand] += 1
 
             if use_context:
-                # Extract fwd UMI
+                # A read shows the construct of its far end reverse-complemented,
+                # and a read of the minus strand starts with the reverse
+                # construct. The end of the read is therefore turned around
+                # before it is searched, and what is searched for at which end
+                # follows the strand. umi_rev is given as it reads at the end of
+                # a plus-strand read, so its reverse complement is the pattern as
+                # synthesized.
+                constructs = [(fwd_primer, umi_fwd), (rev_primer, rev_comp(umi_rev))]
+                if strand == "-":
+                    constructs.reverse()
+                (context_5p, pattern_5p), (context_3p, pattern_3p) = constructs
+
                 result_5p_fwd_umi_dist, result_5p_fwd_umi_seq, result_5p_fwd_umi_qual, umi_start_fwd = extract_umi_context(
-                    read_5p_seq, read_5p_qual, fwd_primer, umi_fwd, max_pattern_dist, format, "fwd"
+                    read_5p_seq, read_5p_qual, context_5p, pattern_5p, max_pattern_dist, max_context_dist, format
                 )
-                # Extract rev UMI
                 result_3p_rev_umi_dist, result_3p_rev_umi_seq, result_3p_rev_umi_qual, umi_start_rev = extract_umi_context(
-                    read_3p_seq, read_3p_qual, rev_primer, umi_rev, max_pattern_dist, format, "rev"
+                    rev_comp(read_3p_seq), read_3p_qual[::-1] if format == "fastq" else None,
+                    context_3p, pattern_3p, max_pattern_dist, max_context_dist, format
                 )
+                # back to how it reads on the read
+                if result_3p_rev_umi_seq:
+                    result_3p_rev_umi_seq = rev_comp(result_3p_rev_umi_seq)
+                    if format == "fastq":
+                        result_3p_rev_umi_qual = result_3p_rev_umi_qual[::-1]
             else:
                 # Extract fwd UMI
                 result_5p_fwd_umi_dist, result_5p_fwd_umi_seq, result_5p_fwd_umi_qual, umi_start_fwd = extract_umi(
@@ -468,7 +556,8 @@ def extract_umis(
                     result_3p_rev_umi_dist,
                     result_5p_fwd_umi_seq,
                     result_3p_rev_umi_seq,
-                    out
+                    out,
+                    umi_ends
                 )
 
             if format == "fastq":
@@ -481,7 +570,8 @@ def extract_umis(
                     result_3p_rev_umi_seq,
                     result_5p_fwd_umi_qual,
                     result_3p_rev_umi_qual,
-                    out
+                    out,
+                    umi_ends
                 )
 
         if tsv:
@@ -505,7 +595,10 @@ def rev_comp_qual(seq_qual):
 
 
 def rev_comp(seq):
-    complement = {"A": "T", "C": "G", "G": "C", "T": "A"}
+    complement = {
+        "A": "T", "C": "G", "G": "C", "T": "A",
+        "R": "Y", "Y": "R", "K": "M", "M": "K", "B": "V", "V": "B", "D": "H", "H": "D",
+    }
     return "".join(complement.get(base, base) for base in reversed(seq))
 
 
